@@ -13,10 +13,10 @@
     <Content Include="Data\johar_town.geojson">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
-    <Content Include="Data\export (5).geojson">
+    <Content Include="Data\export (5).geojson(1)">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
-    <Content Include="Data\export (2).geojson">
+    <Content Include="Data\export (2).geojson(1)">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
