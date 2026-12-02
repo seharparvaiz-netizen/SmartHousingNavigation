@@ -365,8 +365,8 @@ private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
         string fileName = schemeId switch
         {
             3 => "johar_town.geojson",
-            4 => "export (5).geojson",
-            5 => "export (2).geojson",
+            4 => "export (5).geojson(1)",
+            5 => "export (2).geojson(1)",
             _ => ""
         };
 
