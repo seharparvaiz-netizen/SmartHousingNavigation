@@ -70,7 +70,7 @@ namespace SmartHousing.DataLayer
                     string roadName = GetStringProp(props, "name");
                     string highway = GetStringProp(props, "highway");
                     if (string.IsNullOrWhiteSpace(roadName))
-                        roadname = $"{(schemeId == 3 ? "Johar Town" : schemeId == 4 ? "Valencia Town" : "WAPDA Town")} {Capitalize(highway)} Street";
+                        roadName = $"{(schemeId == 3 ? "Johar Town" : schemeId == 4 ? "Valencia Town" : "WAPDA Town")} {Capitalize(highway)} Street";
 
                     bool isOneWay = GetStringProp(props, "oneway").Equals("yes", StringComparison.OrdinalIgnoreCase);
                     double speedKmh = highway switch
