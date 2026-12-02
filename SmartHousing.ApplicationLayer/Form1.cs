@@ -359,25 +359,25 @@ namespace SmartHousing.ApplicationLayer
 
         
 
-private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
-{
-    int schemeId = cmbScheme.SelectedIndex + 1;
-
-    if (schemeId == 3 || schemeId == 4 || schemeId == 5)
-    {
-        string fileName = schemeId switch
+        private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
         {
-            3 => "johar_town.geojson",
-            4 => "export (5).geojson(1)",
-            5 => "export (2).geojson(1)",
-            _ => ""
-        };
+           int schemeId = cmbScheme.SelectedIndex + 1;
 
-        string geoPath = System.IO.Path.Combine(
-            AppDomain.CurrentDomain.BaseDirectory,
-            "Data",
-            fileName
-        );
+            if (schemeId == 3 || schemeId == 4 || schemeId == 5)
+            {
+               string fileName = schemeId switch
+                {
+                  3 => "johar_town.geojson",
+                  4 => "export (5).geojson (1)",
+                  5 => "export (2).geojson (1)",
+                  _ => ""
+            };
+
+            string geoPath = System.IO.Path.Combine(
+              AppDomain.CurrentDomain.BaseDirectory,
+              "Data",
+              fileName
+          );
 
         _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, schemeId);
     }
