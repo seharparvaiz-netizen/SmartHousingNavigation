@@ -85,6 +85,8 @@ namespace SmartHousing.ApplicationLayer
             cmbScheme.Items.Add("1 - Model Town Society (Lahore)");
             cmbScheme.Items.Add("2 - DHA Phase 6 (Lahore)");
             cmbScheme.Items.Add("3 - Johar Town (Lahore - GeoJSON)");
+            cmbScheme.Items.Add("4 - Valencia Town (Lahore - GeoJSON)");
+            cmbScheme.Items.Add("5 - WAPDA Town (Lahore - GeoJSON)");
             cmbScheme.SelectedIndexChanged += CmbScheme_SelectedIndexChanged;
 
             txtStartLocation = new TextBox
