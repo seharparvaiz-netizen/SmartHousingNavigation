@@ -70,7 +70,7 @@ namespace SmartHousing.DataLayer
                     string roadName = GetStringProp(props, "name");
                     string highway = GetStringProp(props, "highway");
                     if (string.IsNullOrWhiteSpace(roadName))
-                        roadName = $"Johar {Capitalize(highway)} Street";
+                        roadName = $"{(schemeId == 3 ? "Johar Town" : schemeId == 4 ? "Valencia Town" : "WAPDA Town")} {Capitalize(highway)} Street";
 
                     bool isOneWay = GetStringProp(props, "oneway").Equals("yes", StringComparison.OrdinalIgnoreCase);
                     double speedKmh = highway switch
@@ -126,30 +126,34 @@ namespace SmartHousing.DataLayer
                 }
             }
 
-            // Major Johar Town Landmarks (Hospitals, Hotels, Universities, Mosques, Restaurants)
-            var majorLandmarks = new List<(string Name, string Category, double Lon, double Lat)>
+            // 
+            // Major Johar Town Landmarks
+            if (schemeId == 3)
             {
-                ("Doctors Hospital & Medical Center", "Facility", 74.2839, 31.4811),
-                ("Jinnah Hospital Lahore", "Facility", 74.2966, 31.4847),
-                ("Mughal Eye Hospital Johar Town", "Facility", 74.2738, 31.4748),
-                ("Hotel Tulip Inn Johar Town", "Facility", 74.2801, 31.4754),
-                ("Hotel Medallion", "Facility", 74.2676, 31.4718),
-                ("Hotel Days INN Lahore", "Facility", 74.2698, 31.4682),
-                ("Hotel Golden Tree", "Facility", 74.2807, 31.4683),
-                ("Hotel Crown Lahore", "Facility", 74.2778, 31.4622),
-                ("THH Hostel & Hotel Johar Town", "Facility", 74.2815, 31.4646),
-                ("Khan Shinwari Hujra", "Facility", 74.2943, 31.4730),
-                ("Johnny & Jugnu Johar Town", "Facility", 74.2921, 31.4699),
-                ("University of Central Punjab (UCP)", "Facility", 74.2683, 31.4469),
-                ("University of Education", "Facility", 74.2974, 31.4623),
-                ("Jamia Masjid Khokhar Chowk", "Facility", 74.2749, 31.4739),
-                ("Jamia Masjid Block G1", "Facility", 74.2762, 31.4712),
-                ("Emporium Mall Johar Town", "Facility", 74.2658, 31.4673),
-                ("Allah Hoo Chowk", "Intersection", 74.2858, 31.4706),
-                ("Shadiwal Chowk", "Intersection", 74.2775, 31.4785)
-            };
+                var majorLandmarks = new List<(string Name, string Category, double Lon, double Lat)>
+                {
+                    ("Doctors Hospital & Medical Center", "Facility", 74.2839, 31.4811),
+                    ("Jinnah Hospital Lahore", "Facility", 74.2966, 31.4847),
+                    ("Mughal Eye Hospital Johar Town", "Facility", 74.2738, 31.4748),
+                    ("Hotel Tulip Inn Johar Town", "Facility", 74.2801, 31.4754),
+                    ("Hotel Medallion", "Facility", 74.2676, 31.4718),
+                    ("Hotel Days INN Lahore", "Facility", 74.2698, 31.4682),
+                    ("Hotel Golden Tree", "Facility", 74.2807, 31.4683),
+                    ("Hotel Crown Lahore", "Facility", 74.2778, 31.4622),
+                    ("THH Hostel & Hotel Johar Town", "Facility", 74.2815, 31.4646),
+                    ("Khan Shinwari Hujra", "Facility", 74.2943, 31.4730),
+                    ("Johnny & Jugnu Johar Town", "Facility", 74.2921, 31.4699),
+                    ("University of Central Punjab (UCP)", "Facility", 74.2683, 31.4469),
+                    ("University of Education", "Facility", 74.2974, 31.4623),
+                    ("Jamia Masjid Khokhar Chowk", "Facility", 74.2749, 31.4739),
+                    ("Jamia Masjid Block G1", "Facility", 74.2762, 31.4712),
+                    ("Emporium Mall Johar Town", "Facility", 74.2658, 31.4673),
+                    ("Allah Hoo Chowk", "Intersection", 74.2858, 31.4706),
+                    ("Shadiwal Chowk", "Intersection", 74.2775, 31.4785)
+                };
 
-            namedPoints.AddRange(majorLandmarks);
+                namedPoints.AddRange(majorLandmarks);
+            }
 
             foreach (var poi in namedPoints)
             {
@@ -165,14 +169,12 @@ namespace SmartHousing.DataLayer
                     double distToRoad = nearest.GetRealWorldDistanceMetersTo(probe);
                     if (distToRoad <= 200)
                     {
-                        // Snap directly onto the existing road junction if close
                         nearest.Name = poi.Name;
                         nearest.Category = poi.Category;
                         graph.LocationNameIndex[poi.Name.Trim().ToLower()] = nearest.NodeId;
                     }
                     else
                     {
-                        // Create the landmark at its real GPS spot and link it to the nearest Johar Town road
                         var poiNode = new LocationNode(nextNodeId++, schemeId, poi.Name, poi.Category, poi.Lon, poi.Lat);
                         graph.AddVertex(poiNode);
                         graph.AddEdge(new RoadEdge(
