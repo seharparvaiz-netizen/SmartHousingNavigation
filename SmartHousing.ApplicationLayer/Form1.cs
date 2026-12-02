@@ -358,6 +358,7 @@ namespace SmartHousing.ApplicationLayer
         private bool IsRushHourMode => cmbTrafficMode != null && cmbTrafficMode.SelectedIndex == 1;
 
         
+
 private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
 {
     int schemeId = cmbScheme.SelectedIndex + 1;
@@ -398,6 +399,7 @@ private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
     txtStartLocation.Clear();
     txtDestination.Clear();
     lstDirections.Items.Clear();
+
     UpdateMultiStopButtonLabel();
     UpdateHistoryButtonLabel();
 
@@ -407,6 +409,7 @@ private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
 
     lblStatus.Text = $"Loaded Scheme {schemeId}: {_currentGraph.Nodes.Count} locations, {_currentGraph.GetAllUniqueRoads().Count} roads.\nScroll wheel to zoom, drag to pan, double-click to reset.";
 }
+
 
 
         private void CmbTrafficMode_SelectedIndexChanged(object? sender, EventArgs e)
