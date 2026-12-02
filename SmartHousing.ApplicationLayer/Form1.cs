@@ -358,59 +358,57 @@ namespace SmartHousing.ApplicationLayer
         private bool IsRushHourMode => cmbTrafficMode != null && cmbTrafficMode.SelectedIndex == 1;
 
         
-
         private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
         {
-           int schemeId = cmbScheme.SelectedIndex + 1;
+            int schemeId = cmbScheme.SelectedIndex + 1;
 
             if (schemeId == 3 || schemeId == 4 || schemeId == 5)
             {
-               string fileName = schemeId switch
+                string fileName = schemeId switch
                 {
-                  3 => "johar_town.geojson",
-                  4 => "export (5).geojson (1)",
-                  5 => "export (2).geojson (1)",
-                  _ => ""
-            };
+                    3 => "johar_town.geojson",
+                    4 => "export (5).geojson (1)",
+                    5 => "export (2).geojson (1)",
+                    _ => ""
+                };
 
-            string geoPath = System.IO.Path.Combine(
-              AppDomain.CurrentDomain.BaseDirectory,
-              "Data",
-              fileName
-          );
+                string geoPath = System.IO.Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory,
+                    "Data",
+                    fileName
+                );
 
-        _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, schemeId);
-    }
-    else
-    {
-        _currentGraph = InMemorySchemeProvider.LoadScheme(schemeId);
-    }
+                _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, schemeId);
+            }
+            else
+            {
+                _currentGraph = InMemorySchemeProvider.LoadScheme(schemeId);
+            }
 
-    _currentGraph.ApplyRushHourTraffic(IsRushHourMode);
+            _currentGraph.ApplyRushHourTraffic(IsRushHourMode);
 
-    ResetViewport();
-    _selectedStartNode = null;
-    _selectedEndNode = null;
-    _multiStopQueue.Clear();
-    _activePath.Clear();
-    _criticalRoadIds.Clear();
-    _coverageMap.Clear();
-    _historyService.Clear();
-    txtStartLocation.Clear();
-    txtDestination.Clear();
-    lstDirections.Items.Clear();
+            ResetViewport();
+            _selectedStartNode = null;
+            _selectedEndNode = null;
+            _multiStopQueue.Clear();
+            _activePath.Clear();
+            _criticalRoadIds.Clear();
+            _coverageMap.Clear();
+            _historyService.Clear();
+            txtStartLocation.Clear();
+            txtDestination.Clear();
+            lstDirections.Items.Clear();
 
-    UpdateMultiStopButtonLabel();
-    UpdateHistoryButtonLabel();
+            UpdateMultiStopButtonLabel();
+            UpdateHistoryButtonLabel();
 
-    PopulateRoadDropdown();
-    PopulateLocationAutocomplete();
-    mapCanvas.Invalidate();
+            PopulateRoadDropdown();
+            PopulateLocationAutocomplete();
+            mapCanvas.Invalidate();
 
-    lblStatus.Text = $"Loaded Scheme {schemeId}: {_currentGraph.Nodes.Count} locations, {_currentGraph.GetAllUniqueRoads().Count} roads.\nScroll wheel to zoom, drag to pan, double-click to reset.";
-}
-
-
+            lblStatus.Text = $"Loaded Scheme {schemeId}: {_currentGraph.Nodes.Count} locations, {_currentGraph.GetAllUniqueRoads().Count} roads.\nScroll wheel to zoom, drag to pan, double-click to reset.";
+        }
+        
 
         private void CmbTrafficMode_SelectedIndexChanged(object? sender, EventArgs e)
         {
