@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,7 +10,7 @@ namespace SmartHousing.DataLayer
 {
     public static class GeoJsonSchemeLoader
     {
-        public static WeightedGraph LoadFromGeoJson(string filePath, int schemeId = 3)
+        public static WeightedGraph LoadFromGeoJson(string filePath, int schemeId = 3, string schemeName = "Johar Town")
         {
             var graph = new WeightedGraph();
             if (!File.Exists(filePath)) return graph;
@@ -21,10 +21,10 @@ namespace SmartHousing.DataLayer
             if (!doc.RootElement.TryGetProperty("features", out JsonElement features))
                 return graph;
 
-            var coordToNode = new Dictionary<string, LocationNode>();
-            var namedPoints = new List<(string Name, string Category, double Lon, double Lat)>();
-            int nextNodeId = schemeId * 10000 + 1;
-            int nextRoadId = schemeId * 10000 + 1;
+            var nodes = new Dictionary<string, LocationNode>();
+            var points = new List<(string Name, string Cat, double Lon, double Lat)>();
+            int nodeId = schemeId * 10000 + 1;
+            int roadId = schemeId * 10000 + 1;
 
             string[] blocks =
             {
@@ -33,54 +33,45 @@ namespace SmartHousing.DataLayer
                 "Block H1", "Block H2", "Block J1", "Block J2"
             };
 
-            LocationNode GetOrCreateVertex(double lon, double lat)
+            LocationNode GetNode(double lon, double lat)
             {
                 string key = $"{Math.Round(lon, 6)}_{Math.Round(lat, 6)}";
-                if (coordToNode.TryGetValue(key, out var existing))
-                    return existing;
+                if (nodes.TryGetValue(key, out var found))
+                    return found;
 
-                int localNum = nextNodeId % 10000;
-                int sectorIndex = Math.Abs((int)Math.Round((lon * 1000) + (lat * 1000))) % blocks.Length;
-                string blockName = blocks[sectorIndex];
-                string defaultLabel = $"House {localNum}, {blockName}";
+                int num = nodeId % 10000;
+                int idx = Math.Abs((int)Math.Round((lon * 1000) + (lat * 1000))) % blocks.Length;
+                string label = $"House {num}, {blocks[idx]}";
 
-                var node = new LocationNode(
-                    nextNodeId,
-                    schemeId,
-                    defaultLabel,
-                    "Residence",
-                    lon,
-                    lat);
-
-                coordToNode[key] = node;
-                graph.AddVertex(node);
-                nextNodeId++;
-                return node;
+                var n = new LocationNode(nodeId, schemeId, label, "Residence", lon, lat);
+                nodes[key] = n;
+                graph.AddVertex(n);
+                nodeId++;
+                return n;
             }
 
-            foreach (JsonElement feature in features.EnumerateArray())
+            foreach (JsonElement f in features.EnumerateArray())
             {
-                if (!feature.TryGetProperty("geometry", out JsonElement geom)) continue;
-                string geomType = geom.GetProperty("type").GetString() ?? "";
+                if (!f.TryGetProperty("geometry", out JsonElement g)) continue;
+                string gType = g.GetProperty("type").GetString() ?? "";
+                JsonElement p = f.TryGetProperty("properties", out var pr) ? pr : default;
 
-                JsonElement props = feature.TryGetProperty("properties", out var p) ? p : default;
-
-                if (geomType == "LineString")
+                if (gType == "LineString")
                 {
-                    string roadName = GetStringProp(props, "name");
-                    string highway = GetStringProp(props, "highway");
-                    if (string.IsNullOrWhiteSpace(roadName))
-                        roadName = $"Johar {Capitalize(highway)} Street";
+                    string rName = GetProp(p, "name");
+                    string hwy = GetProp(p, "highway");
+                    if (string.IsNullOrWhiteSpace(rName))
+                        rName = $"{schemeName} {Cap(hwy)} Street";
 
-                    bool isOneWay = GetStringProp(props, "oneway").Equals("yes", StringComparison.OrdinalIgnoreCase);
-                    double speedKmh = highway switch
+                    bool oneWay = GetProp(p, "oneway").Equals("yes", StringComparison.OrdinalIgnoreCase);
+                    double speed = hwy switch
                     {
                         "secondary" => 50,
                         "tertiary" => 40,
                         _ => 30
                     };
 
-                    var coords = geom.GetProperty("coordinates").EnumerateArray().ToList();
+                    var coords = g.GetProperty("coordinates").EnumerateArray().ToList();
                     for (int i = 0; i < coords.Count - 1; i++)
                     {
                         double lon1 = coords[i][0].GetDouble();
@@ -88,102 +79,112 @@ namespace SmartHousing.DataLayer
                         double lon2 = coords[i + 1][0].GetDouble();
                         double lat2 = coords[i + 1][1].GetDouble();
 
-                        var fromNode = GetOrCreateVertex(lon1, lat1);
-                        var toNode = GetOrCreateVertex(lon2, lat2);
+                        var n1 = GetNode(lon1, lat1);
+                        var n2 = GetNode(lon2, lat2);
+                        if (n1.NodeId == n2.NodeId) continue;
 
-                        if (fromNode.NodeId == toNode.NodeId) continue;
-
-                        double distMeters = Math.Max(5.0, fromNode.GetRealWorldDistanceMetersTo(toNode));
-                        var edge = new RoadEdge(
-                            nextRoadId++,
-                            fromNode.NodeId,
-                            toNode.NodeId,
-                            roadName,
-                            distMeters,
-                            speedKmh,
-                            isBlocked: false,
-                            isTwoWay: !isOneWay);
-
+                        double dist = Math.Max(5.0, n1.GetRealWorldDistanceMetersTo(n2));
+                        var edge = new RoadEdge(roadId++, n1.NodeId, n2.NodeId, rName, dist, speed, false, !oneWay);
                         graph.AddEdge(edge);
                     }
                 }
-                else if (geomType == "Point")
+                else if (gType == "Point")
                 {
-                    string name = GetStringProp(props, "name");
+                    string name = GetProp(p, "name");
                     if (string.IsNullOrWhiteSpace(name)) continue;
 
-                    string amenity = GetStringProp(props, "amenity");
-                    string leisure = GetStringProp(props, "leisure");
-                    string tourism = GetStringProp(props, "tourism");
-                    string category = (!string.IsNullOrEmpty(amenity) || !string.IsNullOrEmpty(leisure) || !string.IsNullOrEmpty(tourism))
+                    string amen = GetProp(p, "amenity");
+                    string leis = GetProp(p, "leisure");
+                    string tour = GetProp(p, "tourism");
+                    string cat = (!string.IsNullOrEmpty(amen) || !string.IsNullOrEmpty(leis) || !string.IsNullOrEmpty(tour))
                         ? "Facility"
                         : "Intersection";
 
-                    var coordArr = geom.GetProperty("coordinates");
-                    double lon = coordArr[0].GetDouble();
-                    double lat = coordArr[1].GetDouble();
-                    namedPoints.Add((name, category, lon, lat));
+                    var c = g.GetProperty("coordinates");
+                    points.Add((name, cat, c[0].GetDouble(), c[1].GetDouble()));
                 }
             }
 
-            // Major Johar Town Landmarks (Hospitals, Hotels, Universities, Mosques, Restaurants)
-            var majorLandmarks = new List<(string Name, string Category, double Lon, double Lat)>
+            if (schemeName.Equals("Johar Town", StringComparison.OrdinalIgnoreCase))
             {
-                ("Doctors Hospital & Medical Center", "Facility", 74.2839, 31.4811),
-                ("Jinnah Hospital Lahore", "Facility", 74.2966, 31.4847),
-                ("Mughal Eye Hospital Johar Town", "Facility", 74.2738, 31.4748),
-                ("Hotel Tulip Inn Johar Town", "Facility", 74.2801, 31.4754),
-                ("Hotel Medallion", "Facility", 74.2676, 31.4718),
-                ("Hotel Days INN Lahore", "Facility", 74.2698, 31.4682),
-                ("Hotel Golden Tree", "Facility", 74.2807, 31.4683),
-                ("Hotel Crown Lahore", "Facility", 74.2778, 31.4622),
-                ("THH Hostel & Hotel Johar Town", "Facility", 74.2815, 31.4646),
-                ("Khan Shinwari Hujra", "Facility", 74.2943, 31.4730),
-                ("Johnny & Jugnu Johar Town", "Facility", 74.2921, 31.4699),
-                ("University of Central Punjab (UCP)", "Facility", 74.2683, 31.4469),
-                ("University of Education", "Facility", 74.2974, 31.4623),
-                ("Jamia Masjid Khokhar Chowk", "Facility", 74.2749, 31.4739),
-                ("Jamia Masjid Block G1", "Facility", 74.2762, 31.4712),
-                ("Emporium Mall Johar Town", "Facility", 74.2658, 31.4673),
-                ("Allah Hoo Chowk", "Intersection", 74.2858, 31.4706),
-                ("Shadiwal Chowk", "Intersection", 74.2775, 31.4785)
-            };
+                var landmarks = new List<(string Name, string Cat, double Lon, double Lat)>
+                {
+                    ("Doctors Hospital & Medical Center", "Facility", 74.2839, 31.4811),
+                    ("Jinnah Hospital Lahore", "Facility", 74.2966, 31.4847),
+                    ("Mughal Eye Hospital Johar Town", "Facility", 74.2738, 31.4748),
+                    ("Hotel Tulip Inn Johar Town", "Facility", 74.2801, 31.4754),
+                    ("Hotel Medallion", "Facility", 74.2676, 31.4718),
+                    ("Hotel Days INN Lahore", "Facility", 74.2698, 31.4682),
+                    ("Hotel Golden Tree", "Facility", 74.2807, 31.4683),
+                    ("Hotel Crown Lahore", "Facility", 74.2778, 31.4622),
+                    ("THH Hostel & Hotel Johar Town", "Facility", 74.2815, 31.4646),
+                    ("Khan Shinwari Hujra", "Facility", 74.2943, 31.4730),
+                    ("Johnny & Jugnu Johar Town", "Facility", 74.2921, 31.4699),
+                    ("University of Central Punjab (UCP)", "Facility", 74.2683, 31.4469),
+                    ("University of Education", "Facility", 74.2974, 31.4623),
+                    ("Jamia Masjid Khokhar Chowk", "Facility", 74.2749, 31.4739),
+                    ("Jamia Masjid Block G1", "Facility", 74.2762, 31.4712),
+                    ("Emporium Mall Johar Town", "Facility", 74.2658, 31.4673),
+                    ("Allah Hoo Chowk", "Intersection", 74.2858, 31.4706),
+                    ("Shadiwal Chowk", "Intersection", 74.2775, 31.4785)
+                };
 
-            namedPoints.AddRange(majorLandmarks);
+                points.AddRange(landmarks);
+            }
+            else if (schemeName.Contains("Lake City", StringComparison.OrdinalIgnoreCase))
+            {
+                var landmarks = new List<(string Name, string Cat, double Lon, double Lat)>
+                {
+                    ("Lake City Golf & Country Club", "Facility", 74.2535, 31.3765),
+                    ("Lake City Main Boulevard Gate", "Intersection", 74.2608, 31.3842),
+                    ("Lake City Commercial Hub", "Facility", 74.2562, 31.3790)
+                };
 
-            foreach (var poi in namedPoints)
+                points.AddRange(landmarks);
+            }
+            else if (schemeName.Contains("Bahria", StringComparison.OrdinalIgnoreCase))
+            {
+                var landmarks = new List<(string Name, string Cat, double Lon, double Lat)>
+                {
+                    ("Bahria Town Grand Mosque", "Facility", 74.1852, 31.3654),
+                    ("Eiffel Tower Replica Bahria Town", "Facility", 74.1795, 31.3678),
+                    ("Bahria Town Main Entrance", "Intersection", 74.2054, 31.3752)
+                };
+
+                points.AddRange(landmarks);
+            }
+
+            foreach (var pt in points)
             {
                 if (graph.Nodes.Count == 0) break;
 
-                var probe = new LocationNode(0, schemeId, poi.Name, poi.Category, poi.Lon, poi.Lat);
-                LocationNode? nearest = graph.Nodes.Values
-                    .OrderBy(n => n.GetRealWorldDistanceMetersTo(probe))
+                var probe = new LocationNode(0, schemeId, pt.Name, pt.Cat, pt.Lon, pt.Lat);
+                LocationNode? near = graph.Nodes.Values
+                    .OrderBy(x => x.GetRealWorldDistanceMetersTo(probe))
                     .FirstOrDefault();
 
-                if (nearest != null)
+                if (near != null)
                 {
-                    double distToRoad = nearest.GetRealWorldDistanceMetersTo(probe);
-                    if (distToRoad <= 200)
+                    double d = near.GetRealWorldDistanceMetersTo(probe);
+                    if (d <= 200)
                     {
-                        // Snap directly onto the existing road junction if close
-                        nearest.Name = poi.Name;
-                        nearest.Category = poi.Category;
-                        graph.LocationNameIndex[poi.Name.Trim().ToLower()] = nearest.NodeId;
+                        near.Name = pt.Name;
+                        near.Category = pt.Cat;
+                        graph.LocationNameIndex[pt.Name.Trim().ToLower()] = near.NodeId;
                     }
                     else
                     {
-                        // Create the landmark at its real GPS spot and link it to the nearest Johar Town road
-                        var poiNode = new LocationNode(nextNodeId++, schemeId, poi.Name, poi.Category, poi.Lon, poi.Lat);
-                        graph.AddVertex(poiNode);
+                        var pNode = new LocationNode(nodeId++, schemeId, pt.Name, pt.Cat, pt.Lon, pt.Lat);
+                        graph.AddVertex(pNode);
                         graph.AddEdge(new RoadEdge(
-                            nextRoadId++,
-                            poiNode.NodeId,
-                            nearest.NodeId,
-                            $"{poi.Name} Access Road",
-                            Math.Max(50.0, distToRoad),
+                            roadId++,
+                            pNode.NodeId,
+                            near.NodeId,
+                            $"{pt.Name} Access Road",
+                            Math.Max(50.0, d),
                             40.0,
-                            isBlocked: false,
-                            isTwoWay: true));
+                            false,
+                            true));
                     }
                 }
             }
@@ -191,7 +192,7 @@ namespace SmartHousing.DataLayer
             return graph;
         }
 
-        private static string GetStringProp(JsonElement props, string key)
+        private static string GetProp(JsonElement props, string key)
         {
             if (props.ValueKind == JsonValueKind.Object &&
                 props.TryGetProperty(key, out JsonElement val) &&
@@ -202,7 +203,7 @@ namespace SmartHousing.DataLayer
             return string.Empty;
         }
 
-        private static string Capitalize(string text)
+        private static string Cap(string text)
         {
             if (string.IsNullOrEmpty(text)) return "Local";
             return char.ToUpper(text[0]) + text.Substring(1).Replace('_', ' ');

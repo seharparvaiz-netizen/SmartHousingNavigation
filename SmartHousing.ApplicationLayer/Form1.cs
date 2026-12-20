@@ -85,6 +85,8 @@ namespace SmartHousing.ApplicationLayer
             cmbScheme.Items.Add("1 - Model Town Society (Lahore)");
             cmbScheme.Items.Add("2 - DHA Phase 6 (Lahore)");
             cmbScheme.Items.Add("3 - Johar Town (Lahore - GeoJSON)");
+            cmbScheme.Items.Add("4 - Valencia Town (Lahore - GeoJSON)");
+            cmbScheme.Items.Add("5 - WAPDA Town (Lahore - GeoJSON)");
             cmbScheme.SelectedIndexChanged += CmbScheme_SelectedIndexChanged;
 
             txtStartLocation = new TextBox
@@ -355,18 +357,34 @@ namespace SmartHousing.ApplicationLayer
 
         private bool IsRushHourMode => cmbTrafficMode != null && cmbTrafficMode.SelectedIndex == 1;
 
+        
         private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
         {
             int schemeId = cmbScheme.SelectedIndex + 1;
-            if (schemeId == 3)
+
+            if (schemeId == 3 || schemeId == 4 || schemeId == 5)
             {
-                string geoPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data", "johar_town.geojson");
-                _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, 3);
+                string fileName = schemeId switch
+                {
+                    3 => "johar_town.geojson",
+                    4 => "export (5).geojson (1)",
+                    5 => "export (2).geojson (1)",
+                    _ => ""
+                };
+
+                string geoPath = System.IO.Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory,
+                    "Data",
+                    fileName
+                );
+
+                _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, schemeId);
             }
             else
             {
                 _currentGraph = InMemorySchemeProvider.LoadScheme(schemeId);
             }
+
             _currentGraph.ApplyRushHourTraffic(IsRushHourMode);
 
             ResetViewport();
@@ -380,14 +398,17 @@ namespace SmartHousing.ApplicationLayer
             txtStartLocation.Clear();
             txtDestination.Clear();
             lstDirections.Items.Clear();
+
             UpdateMultiStopButtonLabel();
             UpdateHistoryButtonLabel();
 
             PopulateRoadDropdown();
             PopulateLocationAutocomplete();
             mapCanvas.Invalidate();
+
             lblStatus.Text = $"Loaded Scheme {schemeId}: {_currentGraph.Nodes.Count} locations, {_currentGraph.GetAllUniqueRoads().Count} roads.\nScroll wheel to zoom, drag to pan, double-click to reset.";
         }
+        
 
         private void CmbTrafficMode_SelectedIndexChanged(object? sender, EventArgs e)
         {
