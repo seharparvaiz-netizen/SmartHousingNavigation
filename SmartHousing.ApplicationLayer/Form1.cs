@@ -43,6 +43,7 @@ namespace SmartHousing.ApplicationLayer
         private List<LocationNode> _multiStopQueue = new List<LocationNode>();
         private List<LocationNode> _activePath = new List<LocationNode>();
         private HashSet<int> _criticalRoadIds = new HashSet<int>();
+        private double _minLon, _maxLon, _minLat, _maxLat;
         private Dictionary<int, NodeCoverageInfo> _coverageMap = new Dictionary<int, NodeCoverageInfo>();
 
         // Zoom & Pan State
@@ -87,6 +88,8 @@ namespace SmartHousing.ApplicationLayer
             cmbScheme.Items.Add("3 - Johar Town (Lahore - GeoJSON)");
             cmbScheme.Items.Add("4 - Valencia Town (Lahore - GeoJSON)");
             cmbScheme.Items.Add("5 - WAPDA Town (Lahore - GeoJSON)");
+            cmbScheme.Items.Add("6 - Lake City (Lahore - GeoJSON)");
+            cmbScheme.Items.Add("7 - Bahria Town (Lahore - GeoJSON)");
             cmbScheme.SelectedIndexChanged += CmbScheme_SelectedIndexChanged;
 
             txtStartLocation = new TextBox
@@ -362,13 +365,15 @@ namespace SmartHousing.ApplicationLayer
         {
             int schemeId = cmbScheme.SelectedIndex + 1;
 
-            if (schemeId == 3 || schemeId == 4 || schemeId == 5)
+            if (schemeId >= 3)
             {
                 string fileName = schemeId switch
                 {
                     3 => "johar_town.geojson",
                     4 => "export (5).geojson (1)",
                     5 => "export (2).geojson (1)",
+                    6 => "export (3).geojson",
+                    7 => "export (4).geojson",
                     _ => ""
                 };
 
@@ -378,7 +383,16 @@ namespace SmartHousing.ApplicationLayer
                     fileName
                 );
 
-                _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, schemeId);
+                string schemeName = schemeId switch
+                {
+                    4 => "Valencia Town",
+                    5 => "WAPDA Town",
+                    6 => "Lake City",
+                    7 => "Bahria Town",
+                    _ => "Johar Town"
+                };
+
+                _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, schemeId, schemeName);
             }
             else
             {
@@ -386,6 +400,13 @@ namespace SmartHousing.ApplicationLayer
             }
 
             _currentGraph.ApplyRushHourTraffic(IsRushHourMode);
+            if (_currentGraph.Nodes.Count > 0)
+            {
+                _minLon = _currentGraph.Nodes.Values.Min(n => n.X);
+                _maxLon = _currentGraph.Nodes.Values.Max(n => n.X);
+                _minLat = _currentGraph.Nodes.Values.Min(n => n.Y);
+                _maxLat = _currentGraph.Nodes.Values.Max(n => n.Y);
+            }
 
             ResetViewport();
             _selectedStartNode = null;
@@ -826,16 +847,12 @@ namespace SmartHousing.ApplicationLayer
         private PointF ConvertGpsToScreenPoint(LocationNode node, int width, int height, int pad = 85)
         {
             if (_currentGraph.Nodes.Count == 0) return PointF.Empty;
-            double minLon = _currentGraph.Nodes.Values.Min(n => n.X);
-            double maxLon = _currentGraph.Nodes.Values.Max(n => n.X);
-            double minLat = _currentGraph.Nodes.Values.Min(n => n.Y);
-            double maxLat = _currentGraph.Nodes.Values.Max(n => n.Y);
 
-            double lonSpan = Math.Max(0.0001, maxLon - minLon);
-            double latSpan = Math.Max(0.0001, maxLat - minLat);
+            double lonSpan = Math.Max(0.0001, _maxLon - _minLon);
+            double latSpan = Math.Max(0.0001, _maxLat - _minLat);
 
-            float baseX = pad + (float)((node.X - minLon) / lonSpan * (width - 2 * pad));
-            float baseY = (height - pad) - (float)((node.Y - minLat) / latSpan * (height - 2 * pad));
+            float baseX = pad + (float)((node.X - _minLon) / lonSpan * (width - 2 * pad));
+            float baseY = (height - pad) - (float)((node.Y - _minLat) / latSpan * (height - 2 * pad));
 
             return new PointF(baseX * _zoom + _panOffset.X, baseY * _zoom + _panOffset.Y);
         }
