@@ -16,6 +16,12 @@
     <Content Include="Data\export (5).geojson (1)">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
+    <Content Include="Data\export (3).geojson">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Data\export (4).geojson">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
     <Content Include="Data\export (2).geojson (1)">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
