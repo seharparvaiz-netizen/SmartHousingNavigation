@@ -1,0 +1,11 @@
+@SmartHousing.Api_HostAddress = http://localhost:5022
+
+GET {{SmartHousing.Api_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+
+GET {{SmartHousing.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

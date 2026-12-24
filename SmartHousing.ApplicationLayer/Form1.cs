@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 using SmartHousing.BusinessLogic.Models;
@@ -360,7 +361,6 @@ namespace SmartHousing.ApplicationLayer
 
         private bool IsRushHourMode => cmbTrafficMode != null && cmbTrafficMode.SelectedIndex == 1;
 
-        
         private void CmbScheme_SelectedIndexChanged(object? sender, EventArgs e)
         {
             int schemeId = cmbScheme.SelectedIndex + 1;
@@ -377,7 +377,7 @@ namespace SmartHousing.ApplicationLayer
                     _ => ""
                 };
 
-                string geoPath = System.IO.Path.Combine(
+                string geoPath = Path.Combine(
                     AppDomain.CurrentDomain.BaseDirectory,
                     "Data",
                     fileName
@@ -391,6 +391,14 @@ namespace SmartHousing.ApplicationLayer
                     7 => "Bahria Town",
                     _ => "Johar Town"
                 };
+
+                if (!File.Exists(geoPath))
+                {
+                    _currentGraph = new WeightedGraph();
+                    lblStatus.Text = $"GeoJSON file not found for {schemeName}:\n{geoPath}";
+                    mapCanvas.Invalidate();
+                    return;
+                }
 
                 _currentGraph = GeoJsonSchemeLoader.LoadFromGeoJson(geoPath, schemeId, schemeName);
             }
@@ -429,7 +437,6 @@ namespace SmartHousing.ApplicationLayer
 
             lblStatus.Text = $"Loaded Scheme {schemeId}: {_currentGraph.Nodes.Count} locations, {_currentGraph.GetAllUniqueRoads().Count} roads.\nScroll wheel to zoom, drag to pan, double-click to reset.";
         }
-        
 
         private void CmbTrafficMode_SelectedIndexChanged(object? sender, EventArgs e)
         {
@@ -484,7 +491,8 @@ namespace SmartHousing.ApplicationLayer
             var suggestions = new AutoCompleteStringCollection();
             foreach (var node in _currentGraph.Nodes.Values)
             {
-                suggestions.Add(node.Name);
+                if (!string.IsNullOrWhiteSpace(node.Name))
+                    suggestions.Add(node.Name);
             }
             txtStartLocation.AutoCompleteCustomSource = suggestions;
             txtDestination.AutoCompleteCustomSource = suggestions;
@@ -508,7 +516,7 @@ namespace SmartHousing.ApplicationLayer
 
             if (closest == null) return;
 
-            if (_selectedStartNode == null || (_selectedStartNode != null && _selectedEndNode != null))
+            if (_selectedStartNode == null || (_selectedStartNode != null && _selectedEndNode != null && _multiStopQueue.Count == 0))
             {
                 _selectedStartNode = closest;
                 _selectedEndNode = null;
@@ -523,9 +531,17 @@ namespace SmartHousing.ApplicationLayer
             }
             else if (_selectedStartNode != null && closest.NodeId != _selectedStartNode.NodeId)
             {
-                _selectedEndNode = closest;
                 txtDestination.Text = closest.Name;
-                BtnFindRoute_Click(null, EventArgs.Empty);
+
+                if (_multiStopQueue.Count > 0)
+                {
+                    lblStatus.Text = $"Selected next stop: {closest.Name}. Click '+ Add Stop' to queue it.";
+                }
+                else
+                {
+                    _selectedEndNode = closest;
+                    BtnFindRoute_Click(null, EventArgs.Empty);
+                }
             }
             mapCanvas.Invalidate();
         }
@@ -604,8 +620,11 @@ namespace SmartHousing.ApplicationLayer
                 _multiStopQueue.Add(stopNode);
             }
 
-            UpdateMultiStopButtonLabel();
+            // Keep previously queued stops and prevent HandleNodeClick from resetting the tour
+            _selectedEndNode = null;
             txtDestination.Clear();
+
+            UpdateMultiStopButtonLabel();
             lblStatus.Text = $"Queued {_multiStopQueue.Count} stop(s): {string.Join(" -> ", _multiStopQueue.Select(s => s.Name))}\nAdd more stops or click 'Optimize Multi-Stop'.";
             mapCanvas.Invalidate();
         }
@@ -641,13 +660,15 @@ namespace SmartHousing.ApplicationLayer
             var previous = _historyService.PopPreviousTrip();
             UpdateHistoryButtonLabel();
 
-            if (previous == null)
+            if (previous == null || previous.Route.PathNodes.Count == 0)
             {
                 MessageBox.Show("No earlier route in the history stack to restore.", "History Stack", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             _coverageMap.Clear();
+            _multiStopQueue.Clear();
+            UpdateMultiStopButtonLabel();
             _selectedStartNode = previous.Route.PathNodes.First();
             _selectedEndNode = previous.Route.PathNodes.Last();
             txtStartLocation.Text = _selectedStartNode.Name;
@@ -791,15 +812,17 @@ namespace SmartHousing.ApplicationLayer
                     bool useAStar = cmbAlgorithm.SelectedIndex == 1;
                     var updatedTour = _pathfinderService.FindMultiStopRoute(_currentGraph, _selectedStartNode, _multiStopQueue, useAStar, IsRushHourMode);
                     lstDirections.Items.Clear();
-                    if (updatedTour.IsRouteAvailable)
+                    if (updatedTour.IsRouteAvailable && updatedTour.PathNodes.Count > 0)
                     {
                         _activePath = updatedTour.PathNodes;
+                        _selectedEndNode = updatedTour.PathNodes.Last();
                         foreach (var step in updatedTour.TurnByTurnDirections) lstDirections.Items.Add(step);
                         msg += $"\nUpdated Tour: {updatedTour.TotalDistanceMeters:F0} m ({updatedTour.EstimatedTimeMinutes:F1} min)";
                     }
                     else
                     {
                         _activePath.Clear();
+                        _selectedEndNode = null;
                         msg += "\nOne or more tour stops are now unreachable.";
                     }
                 }
@@ -809,7 +832,7 @@ namespace SmartHousing.ApplicationLayer
                     var updated = _pathfinderService.FindShortestPath(_currentGraph, _selectedStartNode, _selectedEndNode, useAStar, IsRushHourMode);
                     lstDirections.Items.Clear();
 
-                    if (updated.IsRouteAvailable)
+                    if (updated.IsRouteAvailable && updated.PathNodes.Count > 0)
                     {
                         _activePath = updated.PathNodes;
                         foreach (var step in updated.TurnByTurnDirections)
@@ -844,15 +867,18 @@ namespace SmartHousing.ApplicationLayer
             return false;
         }
 
-        private PointF ConvertGpsToScreenPoint(LocationNode node, int width, int height, int pad = 85)
+        private PointF ConvertGpsToScreenPoint(LocationNode node, int width, int height, int pad = 95)
         {
             if (_currentGraph.Nodes.Count == 0) return PointF.Empty;
 
             double lonSpan = Math.Max(0.0001, _maxLon - _minLon);
             double latSpan = Math.Max(0.0001, _maxLat - _minLat);
 
-            float baseX = pad + (float)((node.X - _minLon) / lonSpan * (width - 2 * pad));
-            float baseY = (height - pad) - (float)((node.Y - _minLat) / latSpan * (height - 2 * pad));
+            float usableW = Math.Max(100f, width - 2f * pad);
+            float usableH = Math.Max(100f, height - 2f * pad);
+
+            float baseX = pad + (float)((node.X - _minLon) / lonSpan * usableW);
+            float baseY = (height - pad) - (float)((node.Y - _minLat) / latSpan * usableH);
 
             return new PointF(baseX * _zoom + _panOffset.X, baseY * _zoom + _panOffset.Y);
         }
@@ -897,16 +923,16 @@ namespace SmartHousing.ApplicationLayer
         {
             (Color Body, Color Roof)[] palettes =
             {
-                (Color.FromArgb(244, 114, 182), Color.FromArgb(190, 24, 93)),   // Rose Pink
-                (Color.FromArgb(56, 189, 248),  Color.FromArgb(3, 105, 161)),   // Sky Blue
-                (Color.FromArgb(52, 211, 153),  Color.FromArgb(4, 120, 87)),    // Mint Emerald
-                (Color.FromArgb(251, 191, 36),  Color.FromArgb(180, 83, 9)),    // Warm Marigold
-                (Color.FromArgb(167, 139, 250), Color.FromArgb(91, 33, 182)),   // Soft Lavender
-                (Color.FromArgb(251, 146, 60),  Color.FromArgb(194, 65, 12)),   // Sunset Peach
-                (Color.FromArgb(45, 212, 191),  Color.FromArgb(15, 118, 110)),  // Turquoise Teal
-                (Color.FromArgb(248, 113, 113), Color.FromArgb(185, 28, 28)),   // Coral Red
-                (Color.FromArgb(129, 140, 248), Color.FromArgb(55, 48, 163)),   // Periwinkle Indigo
-                (Color.FromArgb(163, 230, 53),  Color.FromArgb(77, 124, 15))    // Fresh Lime
+                (Color.FromArgb(244, 114, 182), Color.FromArgb(190, 24, 93)),
+                (Color.FromArgb(56, 189, 248),  Color.FromArgb(3, 105, 161)),
+                (Color.FromArgb(52, 211, 153),  Color.FromArgb(4, 120, 87)),
+                (Color.FromArgb(251, 191, 36),  Color.FromArgb(180, 83, 9)),
+                (Color.FromArgb(167, 139, 250), Color.FromArgb(91, 33, 182)),
+                (Color.FromArgb(251, 146, 60),  Color.FromArgb(194, 65, 12)),
+                (Color.FromArgb(45, 212, 191),  Color.FromArgb(15, 118, 110)),
+                (Color.FromArgb(248, 113, 113), Color.FromArgb(185, 28, 28)),
+                (Color.FromArgb(129, 140, 248), Color.FromArgb(55, 48, 163)),
+                (Color.FromArgb(163, 230, 53),  Color.FromArgb(77, 124, 15))
             };
 
             int commaIdx = node.Name.IndexOf(',');
@@ -916,7 +942,7 @@ namespace SmartHousing.ApplicationLayer
             return palettes[hash % palettes.Length];
         }
 
-        private static void DrawBeautifulNodeIcon(Graphics g, PointF pt, LocationNode node, NodeIconKind kind, bool isSelected, bool isStop, float zoom)
+        private static void DrawBeautifulNodeIcon(Graphics g, PointF pt, LocationNode node, NodeIconKind kind, bool isSelected, bool isStop, float zoom, string? badgeText = null)
         {
             if (kind == NodeIconKind.House && !isSelected && !isStop)
             {
@@ -981,6 +1007,14 @@ namespace SmartHousing.ApplicationLayer
             {
                 g.FillEllipse(badgeBrush, pt.X - radius, pt.Y - radius, radius * 2, radius * 2);
                 g.DrawEllipse(borderPen, pt.X - radius, pt.Y - radius, radius * 2, radius * 2);
+            }
+
+            if (!string.IsNullOrEmpty(badgeText))
+            {
+                using var badgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+                var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString(badgeText, badgeFont, Brushes.White, new RectangleF(pt.X - radius, pt.Y - radius, radius * 2, radius * 2), sf);
+                return;
             }
 
             using var whiteBrush = new SolidBrush(Color.White);
@@ -1089,6 +1123,12 @@ namespace SmartHousing.ApplicationLayer
                 }
             }
 
+            var stopIndexByNodeId = new Dictionary<int, int>();
+            for (int i = 0; i < _multiStopQueue.Count; i++)
+            {
+                stopIndexByNodeId[_multiStopQueue[i].NodeId] = i + 1;
+            }
+
             var placedLabelRects = new List<RectangleF>();
             using var landmarkFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             using var residenceFont = new Font("Segoe UI", 7.5f, FontStyle.Regular);
@@ -1104,7 +1144,7 @@ namespace SmartHousing.ApplicationLayer
             foreach (var node in orderedNodes)
             {
                 PointF pt = ConvertGpsToScreenPoint(node, mapCanvas.Width, mapCanvas.Height);
-                if (pt.X < -50 || pt.X > mapCanvas.Width + 50 || pt.Y < -50 || pt.Y > mapCanvas.Height + 50)
+                if (pt.X < -60 || pt.X > mapCanvas.Width + 60 || pt.Y < -60 || pt.Y > mapCanvas.Height + 60)
                     continue;
 
                 bool isResidence = node.Category == "Residence";
@@ -1124,9 +1164,13 @@ namespace SmartHousing.ApplicationLayer
                 }
 
                 bool isSelected = (node == _selectedStartNode || node == _selectedEndNode);
-                bool isStop = _multiStopQueue.Any(s => s.NodeId == node.NodeId);
+                bool isStop = stopIndexByNodeId.ContainsKey(node.NodeId);
+                string? badge = node == _selectedStartNode ? "S"
+                              : node == _selectedEndNode ? "E"
+                              : isStop ? stopIndexByNodeId[node.NodeId].ToString()
+                              : null;
 
-                DrawBeautifulNodeIcon(g, pt, node, iconKind, isSelected, isStop, _zoom);
+                DrawBeautifulNodeIcon(g, pt, node, iconKind, isSelected, isStop, _zoom, badge);
 
                 bool showLabel = !isResidence || isSelected || isStop || (!hasActiveRoute && _zoom >= 2.2f);
                 if (showLabel)
@@ -1134,7 +1178,12 @@ namespace SmartHousing.ApplicationLayer
                     float badgeOffset = (!isResidence || isSelected || isStop) ? 14f : 8f;
                     Font activeFont = isResidence ? residenceFont : landmarkFont;
                     SizeF textSize = g.MeasureString(node.Name, activeFont);
-                    var labelRect = new RectangleF(pt.X - textSize.Width / 2f, pt.Y + badgeOffset, textSize.Width + 4f, textSize.Height + 1f);
+
+                    float rectW = textSize.Width + 4f;
+                    float rectH = textSize.Height + 1f;
+                    float rectX = Math.Clamp(pt.X - rectW / 2f, 4f, Math.Max(4f, mapCanvas.Width - rectW - 4f));
+                    float rectY = Math.Clamp(pt.Y + badgeOffset, 4f, Math.Max(4f, mapCanvas.Height - rectH - 4f));
+                    var labelRect = new RectangleF(rectX, rectY, rectW, rectH);
 
                     bool overlaps = !isSelected && !isStop && placedLabelRects.Any(existing => existing.IntersectsWith(labelRect));
                     if (!overlaps)
@@ -1152,6 +1201,34 @@ namespace SmartHousing.ApplicationLayer
                 ? $"Zoom: {_zoom:F1}x | Route Active (House numbers hidden for clarity — click any node to clear)"
                 : $"Zoom: {_zoom:F1}x  (Scroll to zoom | Drag to pan | Double-click to reset)";
             g.DrawString(zoomHint, residenceFont, Brushes.DimGray, 12, 10);
+
+            DrawCompactLegend(g, residenceFont);
+        }
+
+        private void DrawCompactLegend(Graphics g, Font font)
+        {
+            var box = new RectangleF(12, mapCanvas.Height - 98, 178, 86);
+            using var bg = new SolidBrush(Color.FromArgb(235, Color.White));
+            using var border = new Pen(Color.FromArgb(203, 213, 225), 1f);
+            g.FillRectangle(bg, box);
+            g.DrawRectangle(border, box.X, box.Y, box.Width, box.Height);
+
+            (string Label, Color Color, bool Dashed)[] items =
+            {
+                ("Active Route", Color.LimeGreen, false),
+                ("Critical Road", Color.DarkOrange, false),
+                ("Congested", Color.Coral, false),
+                ("Blocked Road", Color.Crimson, true)
+            };
+
+            for (int i = 0; i < items.Length; i++)
+            {
+                float y = box.Y + 12 + i * 18;
+                using var pen = new Pen(items[i].Color, 3f);
+                if (items[i].Dashed) pen.DashStyle = DashStyle.Dash;
+                g.DrawLine(pen, box.X + 10, y, box.X + 34, y);
+                g.DrawString(items[i].Label, font, Brushes.Black, box.X + 42, y - 7);
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="SmartHousing.Api/SmartHousing.Api.csproj" />
   <Project Path="SmartHousing.ApplicationLayer/SmartHousing.ApplicationLayer.csproj" />
   <Project Path="SmartHousing.BusinessLogic/SmartHousing.BusinessLogic.csproj" />
   <Project Path="SmartHousing.DataLayer/SmartHousing.DataLayer.csproj" />
