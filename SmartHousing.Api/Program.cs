@@ -252,7 +252,10 @@ static string ResolveDataDirectory(string contentRootPath, ILogger logger)
             continue;
         }
 
-        int count = Directory.EnumerateFiles(candidate, "*.geojson", SearchOption.TopDirectoryOnly).Count();
+        int count = Directory.EnumerateFiles(candidate, "*", SearchOption.TopDirectoryOnly)
+    .Count(file =>
+        file.EndsWith(".geojson", StringComparison.OrdinalIgnoreCase) ||
+        file.EndsWith(".geojson (1)", StringComparison.OrdinalIgnoreCase));
         if (count > bestCount)
         {
             bestCount = count;
@@ -276,7 +279,10 @@ static List<SchemeInfo> DiscoverSchemes(string dataDir, ILogger logger)
 
     if (Directory.Exists(dataDir))
     {
-        var files = Directory.EnumerateFiles(dataDir, "*.geojson", SearchOption.TopDirectoryOnly)
+        var files = Directory.EnumerateFiles(dataDir, "*", SearchOption.TopDirectoryOnly)
+    .Where(file =>
+        file.EndsWith(".geojson", StringComparison.OrdinalIgnoreCase) ||
+        file.EndsWith(".geojson (1)", StringComparison.OrdinalIgnoreCase))
             .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
 
         int numericId = 1;
