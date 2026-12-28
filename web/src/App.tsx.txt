@@ -1,0 +1,359 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+
+const API_BASE = 'http://localhost:5180';
+
+type Scheme = {
+  id: string;
+  name: string;
+  geoJsonFile: string;
+};
+
+type RouteResponse = {
+  schemeId: string;
+  origin: string;
+  destination: string;
+  stops?: string[];
+  emergencyMode: boolean;
+  blockedEdges?: string[];
+  status: string;
+  distanceMeters: number | null;
+  pathNodes: string[];
+  coordinates: number[][];
+};
+
+function extendBoundsFromGeoJson(bounds: maplibregl.LngLatBounds, geometry: unknown): void {
+  if (!geometry || typeof geometry !== 'object') return;
+  const g = geometry as { type?: string; coordinates?: unknown };
+
+  const walk = (coords: unknown) => {
+    if (!Array.isArray(coords)) return;
+    if (
+      coords.length >= 2 &&
+      typeof coords[0] === 'number' &&
+      typeof coords[1] === 'number'
+    ) {
+      bounds.extend([coords[0], coords[1]]);
+      return;
+    }
+    for (const item of coords) walk(item);
+  };
+
+  walk(g.coordinates);
+}
+
+function fitMapToGeoJson(map: maplibregl.Map, geojson: unknown): void {
+  const bounds = new maplibregl.LngLatBounds();
+
+  if (geojson && typeof geojson === 'object') {
+    const obj = geojson as { type?: string; features?: Array<{ geometry?: unknown }>; geometry?: unknown };
+    if (obj.type === 'FeatureCollection' && Array.isArray(obj.features)) {
+      for (const f of obj.features) extendBoundsFromGeoJson(bounds, f.geometry);
+    } else if (obj.type === 'Feature') {
+      extendBoundsFromGeoJson(bounds, obj.geometry);
+    } else {
+      extendBoundsFromGeoJson(bounds, obj);
+    }
+  }
+
+  if (!bounds.isEmpty()) {
+    map.fitBounds(bounds, { padding: 48, maxZoom: 15, duration: 600 });
+  }
+}
+
+export default function App() {
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const mapLoadedRef = useRef<boolean>(false);
+  const markersRef = useRef<maplibregl.Marker[]>([]);
+
+  const [schemes, setSchemes] = useState<Scheme[]>([]);
+  const [selectedScheme, setSelectedScheme] = useState<string>('johar-town');
+  const [origin, setOrigin] = useState('');
+  const [destination, setDestination] = useState('');
+  const [emergencyMode, setEmergencyMode] = useState(false);
+  const [isLoadingRoute, setIsLoadingRoute] = useState(false);
+  const [routeSummary, setRouteSummary] = useState<string>('');
+  const [routeResult, setRouteResult] = useState<string>('');
+
+  const clearRouteOverlay = () => {
+    markersRef.current.forEach((m) => m.remove());
+    markersRef.current = [];
+
+    const map = mapRef.current;
+    if (!map || !mapLoadedRef.current) return;
+
+    const routeSource = map.getSource('route-data') as maplibregl.GeoJSONSource | undefined;
+    if (routeSource) {
+      routeSource.setData({
+        type: 'FeatureCollection',
+        features: []
+      });
+    }
+  };
+
+  const renderRouteOverlay = (coords: number[][]) => {
+    const map = mapRef.current;
+    if (!map || !mapLoadedRef.current) return;
+
+    clearRouteOverlay();
+    if (!Array.isArray(coords) || coords.length < 2) return;
+
+    const validCoords = coords.filter(
+      (pt): pt is [number, number] =>
+        Array.isArray(pt) &&
+        pt.length >= 2 &&
+        typeof pt[0] === 'number' &&
+        typeof pt[1] === 'number'
+    );
+    if (validCoords.length < 2) return;
+
+    const routeGeoJson: GeoJSON.FeatureCollection = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: validCoords
+          }
+        }
+      ]
+    };
+
+    const existingSource = map.getSource('route-data') as maplibregl.GeoJSONSource | undefined;
+    if (existingSource) {
+      existingSource.setData(routeGeoJson);
+    } else {
+      map.addSource('route-data', { type: 'geojson', data: routeGeoJson });
+      map.addLayer({
+        id: 'route-casing',
+        type: 'line',
+        source: 'route-data',
+        paint: { 'line-color': '#0f172a', 'line-width': 8, 'line-opacity': 0.85 }
+      });
+      map.addLayer({
+        id: 'route-line',
+        type: 'line',
+        source: 'route-data',
+        paint: { 'line-color': '#f59e0b', 'line-width': 4.5 }
+      });
+    }
+
+    const startCoord = validCoords[0];
+    const endCoord = validCoords[validCoords.length - 1];
+
+    const startMarker = new maplibregl.Marker({ color: '#22c55e' })
+      .setLngLat(startCoord)
+      .setPopup(new maplibregl.Popup({ offset: 24 }).setText('Origin'))
+      .addTo(map);
+
+    const endMarker = new maplibregl.Marker({ color: '#ef4444' })
+      .setLngLat(endCoord)
+      .setPopup(new maplibregl.Popup({ offset: 24 }).setText('Destination'))
+      .addTo(map);
+
+    markersRef.current = [startMarker, endMarker];
+
+    const bounds = new maplibregl.LngLatBounds();
+    for (const pt of validCoords) bounds.extend(pt);
+    map.fitBounds(bounds, { padding: 64, maxZoom: 16, duration: 600 });
+  };
+
+  // Load schemes list from C# API
+  useEffect(() => {
+    fetch(`${API_BASE}/api/schemes`)
+      .then((res) => res.json())
+      .then((data: Scheme[]) => {
+        setSchemes(data);
+        if (data.length > 0 && !data.some((s) => s.id === selectedScheme)) {
+          setSelectedScheme(data[0].id);
+        }
+      })
+      .catch((err) => setRouteResult(`Failed to load schemes: ${err.message}`));
+  }, []);
+
+  // Initialize MapLibre once
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return;
+
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style: {
+        version: 8,
+        sources: {},
+        layers: [
+          {
+            id: 'background',
+            type: 'background',
+            paint: { 'background-color': '#111827' }
+          }
+        ]
+      },
+      center: [74.298, 31.469],
+      zoom: 12
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
+
+    map.on('load', () => {
+      mapLoadedRef.current = true;
+    });
+
+    mapRef.current = map;
+    return () => {
+      clearRouteOverlay();
+      map.remove();
+      mapRef.current = null;
+      mapLoadedRef.current = false;
+    };
+  }, []);
+
+  // Load GeoJSON whenever selectedScheme changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    clearRouteOverlay();
+    setRouteSummary('');
+
+    const loadGeoJson = async () => {
+      const res = await fetch(`${API_BASE}/api/schemes/${selectedScheme}/geojson`);
+      if (!res.ok) {
+        setRouteSummary(`GeoJSON unavailable (${res.status})`);
+        return;
+      }
+      const geojson = await res.json();
+
+      const applySource = () => {
+        mapLoadedRef.current = true;
+        const sourceId = 'scheme-data';
+        const existing = map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
+        if (existing) {
+          existing.setData(geojson);
+        } else {
+          map.addSource(sourceId, { type: 'geojson', data: geojson });
+          map.addLayer({
+            id: 'scheme-lines',
+            type: 'line',
+            source: sourceId,
+            paint: { 'line-color': '#38bdf8', 'line-width': 2, 'line-opacity': 0.85 }
+          });
+        }
+        fitMapToGeoJson(map, geojson);
+      };
+
+      if (map.isStyleLoaded()) applySource();
+      else map.once('load', applySource);
+    };
+
+    loadGeoJson().catch((err) => setRouteResult(`GeoJSON error: ${err.message}`));
+  }, [selectedScheme]);
+
+  const handleRoute = async (e: FormEvent) => {
+    e.preventDefault();
+    setIsLoadingRoute(true);
+    setRouteSummary('');
+
+    try {
+      const res = await fetch(`${API_BASE}/api/route`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schemeId: selectedScheme,
+          origin,
+          destination,
+          emergencyMode
+        })
+      });
+      const data = (await res.json()) as RouteResponse;
+      setRouteResult(JSON.stringify(data, null, 2));
+
+      if (data.status === 'Ok' && Array.isArray(data.coordinates) && data.coordinates.length >= 2) {
+        const km = data.distanceMeters != null ? `${(data.distanceMeters / 1000).toFixed(2)} km` : 'N/A';
+        setRouteSummary(`Route found: ${km} (${data.pathNodes?.length ?? data.coordinates.length} nodes)`);
+        renderRouteOverlay(data.coordinates);
+      } else {
+        clearRouteOverlay();
+        setRouteSummary(`Status: ${data.status}`);
+      }
+    } catch (err) {
+      clearRouteOverlay();
+      const message = err instanceof Error ? err.message : String(err);
+      setRouteSummary('Request failed');
+      setRouteResult(`Route error: ${message}`);
+    } finally {
+      setIsLoadingRoute(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', height: '100vh' }}>
+      <aside style={{ width: 340, padding: 16, background: '#0f172a', color: '#f8fafc', overflowY: 'auto' }}>
+        <h3 style={{ marginTop: 0 }}>SmartHousing Web</h3>
+
+        <label style={{ display: 'block', marginBottom: 4 }}>Scheme</label>
+        <select
+          value={selectedScheme}
+          onChange={(e) => setSelectedScheme(e.target.value)}
+          style={{ width: '100%', marginBottom: 12, padding: 6 }}
+        >
+          {schemes.map((s) => (
+            <option key={s.id} value={s.id}>{s.name}</option>
+          ))}
+        </select>
+
+        <form onSubmit={handleRoute}>
+          <input
+            placeholder="Origin node or road name"
+            value={origin}
+            onChange={(e) => setOrigin(e.target.value)}
+            style={{ width: '100%', marginBottom: 8, padding: 6 }}
+          />
+          <input
+            placeholder="Destination node or road name"
+            value={destination}
+            onChange={(e) => setDestination(e.target.value)}
+            style={{ width: '100%', marginBottom: 8, padding: 6 }}
+          />
+          <label style={{ display: 'block', marginBottom: 12 }}>
+            <input
+              type="checkbox"
+              checked={emergencyMode}
+              onChange={(e) => setEmergencyMode(e.target.checked)}
+            />{' '}
+            Emergency Mode
+          </label>
+          <button
+            type="submit"
+            disabled={isLoadingRoute}
+            style={{ width: '100%', padding: 8, cursor: isLoadingRoute ? 'wait' : 'pointer' }}
+          >
+            {isLoadingRoute ? 'Calculating...' : 'Calculate Route'}
+          </button>
+        </form>
+
+        {routeSummary && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: 8,
+              borderRadius: 6,
+              background: '#1e293b',
+              fontSize: 13,
+              fontWeight: 600
+            }}
+          >
+            {routeSummary}
+          </div>
+        )}
+
+        <pre style={{ marginTop: 12, fontSize: 12, whiteSpace: 'pre-wrap' }}>{routeResult}</pre>
+      </aside>
+
+      <main ref={mapContainerRef} style={{ flex: 1 }} />
+    </div>
+  );
+}
