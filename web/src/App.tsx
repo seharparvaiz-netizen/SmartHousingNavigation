@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEven
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
-const API_BASE = 'http://localhost:5180';
+const API_BASE = 'http://localhost:5022';
 
 type Scheme = {
   id: string;
