@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SmartHousing.Api;
 using SmartHousing.BusinessLogic.Models;
 using SmartHousing.BusinessLogic.Services;
 using SmartHousing.BusinessLogic.Structures;
@@ -20,6 +21,7 @@ builder.Services.AddCors(options =>
 
 builder.Services.AddSingleton<LocationSearchService>();
 builder.Services.AddSingleton<PathfinderService>();
+builder.Services.AddHttpClient<GeminiAdvisorService>();
 
 var app = builder.Build();
 
@@ -29,6 +31,19 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("AllowWebDev");
+
+// Initialize SQLite safely so the API still runs even if DB creation fails
+SmartHousingSqliteDb? sqliteDb = null;
+try
+{
+    var dbPath = Path.Combine(app.Environment.ContentRootPath, "App_Data", "smarthousing.db");
+    sqliteDb = new SmartHousingSqliteDb(dbPath);
+    app.Logger.LogInformation("SmartHousing SQLite database ready at {DbPath}", dbPath);
+}
+catch (Exception ex)
+{
+    app.Logger.LogWarning(ex, "SQLite unavailable; continuing without DB persistence.");
+}
 
 string dataDir = ResolveDataDirectory(app.Environment.ContentRootPath, app.Logger);
 var discoveredSchemes = DiscoverSchemes(dataDir, app.Logger);
@@ -63,6 +78,79 @@ app.MapGet("/api/schemes/{schemeId}/geojson", (string schemeId) =>
     return Results.Text(json, "application/geo+json");
 });
 
+app.MapGet("/api/history", (int? limit) =>
+{
+    if (sqliteDb is null)
+    {
+        return Results.Ok(Array.Empty<RouteHistoryEntry>());
+    }
+
+    var safeLimit = Math.Clamp(limit ?? 25, 1, 200);
+    return Results.Ok(sqliteDb.GetRecentRoutes(safeLimit));
+});
+
+app.MapGet("/api/blocked-roads/{schemeId}", (string schemeId) =>
+{
+    var resolved = ResolveScheme(schemeId, dataDir, app.Logger)?.Id ?? SlugifySchemeId(schemeId);
+    var edges = sqliteDb?.GetBlockedRoads(resolved) ?? new List<string>();
+    return Results.Ok(new { schemeId = resolved, blockedEdges = edges });
+});
+
+app.MapPost("/api/blocked-roads", (BlockedRoadRequest req) =>
+{
+    var resolved = ResolveScheme(req.SchemeId, dataDir, app.Logger)?.Id ?? SlugifySchemeId(req.SchemeId);
+    var edgeId = (req.EdgeId ?? string.Empty).Trim();
+
+    if (string.IsNullOrWhiteSpace(edgeId))
+    {
+        return Results.BadRequest(new { error = "EdgeId is required." });
+    }
+
+    sqliteDb?.SetBlockedRoad(resolved, edgeId, req.Blocked);
+    var edges = sqliteDb?.GetBlockedRoads(resolved) ?? new List<string>();
+    return Results.Ok(new { schemeId = resolved, blockedEdges = edges });
+});
+
+app.MapPost("/api/ai/parse-route", async (AiPromptRequest req, GeminiAdvisorService gemini, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Prompt))
+    {
+        return Results.BadRequest(new { error = "Prompt is required." });
+    }
+
+    try
+    {
+        var systemPrompt = """
+            You extract routing parameters for a housing scheme navigator.
+            Return JSON with origin, destination, and emergencyMode (boolean).
+            Leave fields empty string if not mentioned.
+            """;
+
+        var schema = new
+        {
+            type = "OBJECT",
+            properties = new
+            {
+                origin = new { type = "STRING" },
+                destination = new { type = "STRING" },
+                emergencyMode = new { type = "BOOLEAN" }
+            },
+            required = new[] { "origin", "destination", "emergencyMode" }
+        };
+
+        var json = await gemini.GenerateJsonAsync(systemPrompt, req.Prompt, schema, ct);
+        return Results.Text(json, "application/json");
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (HttpRequestException ex)
+    {
+        return Results.Problem($"Gemini request failed: {ex.Message}", statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
 app.MapPost("/api/route", (
     RouteRequest request,
     LocationSearchService searchService,
@@ -77,20 +165,57 @@ app.MapPost("/api/route", (
         .Select(s => (s ?? string.Empty).Trim())
         .Where(s => s.Length > 0)
         .ToArray();
-    var blockedEdges = (request.BlockedEdges ?? Array.Empty<string>())
+    var requestBlockedEdges = (request.BlockedEdges ?? Array.Empty<string>())
         .Select(e => (e ?? string.Empty).Trim())
         .Where(e => e.Length > 0)
         .ToArray();
 
-    if (scheme is null || !File.Exists(Path.Combine(dataDir, scheme.GeoJsonFile)))
+    // Merge DB-persisted blocked roads with any per-request blocked edges
+    var persistedBlocked = sqliteDb?.GetBlockedRoads(resolvedSchemeId) ?? new List<string>();
+    var effectiveBlockedEdges = requestBlockedEdges
+        .Concat(persistedBlocked)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    RouteResponse RespondAndSave(
+        string status,
+        double? distanceMeters,
+        string[] pathNodes,
+        double[][] coordinates)
     {
-        return Results.Ok(new RouteResponse(
+        var response = new RouteResponse(
             resolvedSchemeId,
             originQuery,
             destinationQuery,
             stops,
             request.EmergencyMode,
-            blockedEdges,
+            effectiveBlockedEdges,
+            status,
+            distanceMeters,
+            pathNodes,
+            coordinates);
+
+        try
+        {
+            sqliteDb?.SaveRouteHistory(
+                resolvedSchemeId,
+                originQuery,
+                destinationQuery,
+                request.EmergencyMode,
+                response.Status,
+                response.DistanceMeters);
+        }
+        catch (Exception ex)
+        {
+            app.Logger.LogWarning(ex, "Failed to save route history to SQLite.");
+        }
+
+        return response;
+    }
+
+    if (scheme is null || !File.Exists(Path.Combine(dataDir, scheme.GeoJsonFile)))
+    {
+        return Results.Ok(RespondAndSave(
             "SchemeNotFound",
             null,
             Array.Empty<string>(),
@@ -99,10 +224,10 @@ app.MapPost("/api/route", (
 
     var graph = BuildGraphFromGeoJson(Path.Combine(dataDir, scheme.GeoJsonFile), scheme.NumericId);
 
-    // Apply requested road blocks unless emergency mode overrides them
+    // Apply requested + persisted road blocks unless emergency mode overrides them
     if (!request.EmergencyMode)
     {
-        foreach (var edgeSpec in blockedEdges)
+        foreach (var edgeSpec in effectiveBlockedEdges)
         {
             if (int.TryParse(edgeSpec, out int roadId))
             {
@@ -116,13 +241,7 @@ app.MapPost("/api/route", (
 
     if (originNode is null || destinationNode is null)
     {
-        return Results.Ok(new RouteResponse(
-            resolvedSchemeId,
-            originQuery,
-            destinationQuery,
-            stops,
-            request.EmergencyMode,
-            blockedEdges,
+        return Results.Ok(RespondAndSave(
             "LocationNotFound",
             null,
             Array.Empty<string>(),
@@ -135,13 +254,7 @@ app.MapPost("/api/route", (
         var stopNode = ResolveNode(graph, searchService, stopQuery);
         if (stopNode is null)
         {
-            return Results.Ok(new RouteResponse(
-                resolvedSchemeId,
-                originQuery,
-                destinationQuery,
-                stops,
-                request.EmergencyMode,
-                blockedEdges,
+            return Results.Ok(RespondAndSave(
                 "LocationNotFound",
                 null,
                 Array.Empty<string>(),
@@ -165,13 +278,7 @@ app.MapPost("/api/route", (
 
         if (!multi.IsFound || multi.PathNodeIds.Count == 0)
         {
-            return Results.Ok(new RouteResponse(
-                resolvedSchemeId,
-                originQuery,
-                destinationQuery,
-                stops,
-                request.EmergencyMode,
-                blockedEdges,
+            return Results.Ok(RespondAndSave(
                 "PathNotFound",
                 null,
                 Array.Empty<string>(),
@@ -190,13 +297,7 @@ app.MapPost("/api/route", (
 
         if (!leg.Found || leg.PathNodeIds.Count == 0)
         {
-            return Results.Ok(new RouteResponse(
-                resolvedSchemeId,
-                originQuery,
-                destinationQuery,
-                stops,
-                request.EmergencyMode,
-                blockedEdges,
+            return Results.Ok(RespondAndSave(
                 "PathNotFound",
                 null,
                 Array.Empty<string>(),
@@ -217,13 +318,7 @@ app.MapPost("/api/route", (
         })
         .ToArray();
 
-    return Results.Ok(new RouteResponse(
-        resolvedSchemeId,
-        originQuery,
-        destinationQuery,
-        stops,
-        request.EmergencyMode,
-        blockedEdges,
+    return Results.Ok(RespondAndSave(
         "Ok",
         Math.Round(totalDistanceMeters, 2),
         pathNodes,
@@ -253,9 +348,9 @@ static string ResolveDataDirectory(string contentRootPath, ILogger logger)
         }
 
         int count = Directory.EnumerateFiles(candidate, "*", SearchOption.TopDirectoryOnly)
-    .Count(file =>
-        file.EndsWith(".geojson", StringComparison.OrdinalIgnoreCase) ||
-        file.EndsWith(".geojson (1)", StringComparison.OrdinalIgnoreCase));
+            .Count(file =>
+                file.EndsWith(".geojson", StringComparison.OrdinalIgnoreCase) ||
+                file.EndsWith(".geojson (1)", StringComparison.OrdinalIgnoreCase));
         if (count > bestCount)
         {
             bestCount = count;
@@ -280,9 +375,9 @@ static List<SchemeInfo> DiscoverSchemes(string dataDir, ILogger logger)
     if (Directory.Exists(dataDir))
     {
         var files = Directory.EnumerateFiles(dataDir, "*", SearchOption.TopDirectoryOnly)
-    .Where(file =>
-        file.EndsWith(".geojson", StringComparison.OrdinalIgnoreCase) ||
-        file.EndsWith(".geojson (1)", StringComparison.OrdinalIgnoreCase))
+            .Where(file =>
+                file.EndsWith(".geojson", StringComparison.OrdinalIgnoreCase) ||
+                file.EndsWith(".geojson (1)", StringComparison.OrdinalIgnoreCase))
             .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
 
         int numericId = 1;
@@ -318,10 +413,10 @@ static SchemeInfo? ResolveScheme(string schemeId, string dataDir, ILogger logger
     var normalized = SlugifySchemeId(schemeId);
 
     return schemes.FirstOrDefault(s =>
-               s.Id.Equals(schemeId, StringComparison.OrdinalIgnoreCase) ||
-               s.Id.Equals(normalized, StringComparison.OrdinalIgnoreCase) ||
-               Path.GetFileNameWithoutExtension(s.GeoJsonFile)
-                   .Equals(schemeId, StringComparison.OrdinalIgnoreCase));
+        s.Id.Equals(schemeId, StringComparison.OrdinalIgnoreCase) ||
+        s.Id.Equals(normalized, StringComparison.OrdinalIgnoreCase) ||
+        Path.GetFileNameWithoutExtension(s.GeoJsonFile)
+            .Equals(schemeId, StringComparison.OrdinalIgnoreCase));
 }
 
 static (string Id, string Name) MapSchemeMetadata(string fileName)
@@ -376,24 +471,26 @@ static WeightedGraph BuildGraphFromGeoJson(string filePath, int schemeId)
     }
 
     var coordToNode = new Dictionary<string, LocationNode>(StringComparer.Ordinal);
+    var pointFeatures = new List<(double Lon, double Lat, string Name)>();
     int nextNodeId = 1;
     int nextRoadId = 1;
 
-    LocationNode GetOrAddNode(double lon, double lat, string? roadName)
+    LocationNode GetOrAddNode(double lon, double lat, string? roadName, string category = "Road")
     {
         var key = $"{Math.Round(lon, 6):F6},{Math.Round(lat, 6):F6}";
         if (!coordToNode.TryGetValue(key, out var node))
         {
             var id = nextNodeId++;
             var name = string.IsNullOrWhiteSpace(roadName) ? $"Node {id}" : roadName.Trim();
-            var category = string.IsNullOrWhiteSpace(roadName) ? "Intersection" : "Road";
-            node = new LocationNode(id, schemeId, name, category, lon, lat);
+            var cat = string.IsNullOrWhiteSpace(roadName) ? "Intersection" : category;
+            node = new LocationNode(id, schemeId, name, cat, lon, lat);
             coordToNode[key] = node;
             graph.AddVertex(node);
         }
         else if (!string.IsNullOrWhiteSpace(roadName) && node.Name.StartsWith("Node ", StringComparison.Ordinal))
         {
             node.Name = roadName.Trim();
+            node.Category = category;
             graph.LocationNameIndex[node.Name.Trim().ToLowerInvariant()] = node.NodeId;
         }
         return node;
@@ -423,14 +520,72 @@ static WeightedGraph BuildGraphFromGeoJson(string filePath, int schemeId)
 
         if (geomType == "LineString")
         {
-            AddLineStringEdges(graph, coords, roadName, ref nextRoadId, GetOrAddNode);
+            AddLineStringEdges(graph, coords, roadName, ref nextRoadId, (lon, lat, name) => GetOrAddNode(lon, lat, name));
         }
         else if (geomType == "MultiLineString")
         {
             foreach (var line in coords.EnumerateArray())
             {
-                AddLineStringEdges(graph, line, roadName, ref nextRoadId, GetOrAddNode);
+                AddLineStringEdges(graph, line, roadName, ref nextRoadId, (lon, lat, name) => GetOrAddNode(lon, lat, name));
             }
+        }
+        else if (geomType == "Point" && coords.GetArrayLength() >= 2)
+        {
+            double lon = coords[0].GetDouble();
+            double lat = coords[1].GetDouble();
+            string poiName = string.IsNullOrWhiteSpace(roadName) ? string.Empty : roadName.Trim();
+            pointFeatures.Add((lon, lat, poiName));
+        }
+    }
+
+    // Attach GeoJSON Point landmarks to the nearest road node so routing can reach them
+    foreach (var (lon, lat, poiName) in pointFeatures)
+    {
+        if (string.IsNullOrWhiteSpace(poiName))
+        {
+            continue;
+        }
+
+        var probe = new LocationNode(0, schemeId, poiName, "Facility", lon, lat);
+        LocationNode? nearest = null;
+        double bestDist = double.MaxValue;
+
+        foreach (var candidate in graph.Nodes.Values)
+        {
+            double dist = probe.GetRealWorldDistanceMetersTo(candidate);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                nearest = candidate;
+            }
+        }
+
+        if (nearest is not null && bestDist <= 250.0)
+        {
+            if (nearest.Name.StartsWith("Node ", StringComparison.Ordinal))
+            {
+                nearest.Name = poiName;
+                nearest.Category = "Facility";
+            }
+            graph.LocationNameIndex.TryAdd(poiName.ToLowerInvariant(), nearest.NodeId);
+        }
+        else
+        {
+            var poiNode = GetOrAddNode(lon, lat, poiName, "Facility");
+            if (nearest is not null)
+            {
+                double distMeters = poiNode.GetRealWorldDistanceMetersTo(nearest);
+                graph.AddEdge(new RoadEdge(
+                    roadId: nextRoadId++,
+                    fromNodeId: poiNode.NodeId,
+                    toNodeId: nearest.NodeId,
+                    roadName: poiName,
+                    distanceMeters: distMeters,
+                    speedLimitKmh: 30.0,
+                    isBlocked: false,
+                    isTwoWay: true));
+            }
+            graph.LocationNameIndex[poiName.ToLowerInvariant()] = poiNode.NodeId;
         }
     }
 
@@ -508,6 +663,8 @@ record SchemeInfo(string Id, string Name, string GeoJsonFile, int NumericId);
 
 record SchemeDto(string Id, string Name, string GeoJsonFile);
 
+record BlockedRoadRequest(string SchemeId, string EdgeId, bool Blocked);
+
 record RouteRequest(
     string SchemeId,
     string Origin,
@@ -527,3 +684,5 @@ record RouteResponse(
     double? DistanceMeters,
     string[] PathNodes,
     double[][] Coordinates);
+
+record AiPromptRequest(string Prompt);
